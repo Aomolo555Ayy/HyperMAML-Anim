@@ -2,6 +2,20 @@
 
 All notable changes to HyperMAML-Anim are recorded here.
 
+## [0.3.0] - 2026-12-27
+
+### Added
+- **HyperMAML Studio**: a dark-themed desktop GUI for the root-ADB injector (`tools/maml_studio.py`).
+- Device picker with model / HyperOS / root status, package workbench with preview and metadata, installed MAML widget table, restore-point browser and color-coded activity log.
+- Threaded CLI backend, confirmation prompts for writes, busy-state locking and live refresh after inject / remove / restore.
+- Read-only `--demo` mode and `--screenshot` capture for documentation (`docs/images/injector-gui.png`).
+- `list --json` machine-readable output from the injector.
+- `docs/GUI.md` usage and architecture notes.
+
+### Verified
+- GUI demo screenshot captured cleanly.
+- Live GUI run against the connected Xiaomi 12S listed both MAML widgets and all four restore points without modifying the device.
+
 ## [0.2.0] - 2026-12-27
 
 ### Added

@@ -18,6 +18,9 @@ HyperMAML-Anim is a research playground for high-quality animated MAML widgets o
 - [ ] Add automated post-injection verification by reading the row back and checking `com.miui.home` health.
 - [ ] Investigate a launcher-side LSPosed/Rust hook so a widget can be registered in the picker without editing SQLite.
 - [ ] Add an uninstaller / restore verification path.
+- [x] Add a desktop GUI with device status, preview, installed widgets, restore points and streamed activity log.
+- [ ] Add a Windows standalone executable build and signed releases.
+- [ ] Add a drag-and-drop MTZ queue and batch operations.
 
 ## Widget features
 

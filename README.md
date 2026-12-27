@@ -24,6 +24,21 @@ HyperMAML-Anim is both a reference widget and a toolkit. The included demo turns
 - Idle loop seam is smoothed by blending the final eight frames toward frame 0; the wrap discontinuity is zero.
 - Root ADB injector tested on a connected Xiaomi 12S (`2206123SC` / `mayfly`) running HyperOS 4 / Android 17. It backs up the launcher database, registers the MAML widget, stages runtime resources and restarts HOME. Remove and restore commands are included.
 
+## HyperMAML Studio GUI
+
+![HyperMAML Studio injector GUI](docs/images/injector-gui.png)
+
+The root injector now has a desktop workbench. Launch it with `python -X utf8 tools/maml_studio.py` (or pass `--serial <SERIAL>`).
+
+- Connected-device picker with model, HyperOS version and root status.
+- MTZ package workbench with artwork preview, title chips, frame count, typeTag, version and product UUID.
+- Live table of widgets already registered in the launcher database, including desktop page / column / row.
+- Restore-point browser for local database snapshots, guarded by confirmation dialogs.
+- Threaded CLI backend with busy-state locking, color-coded activity log and automatic refresh after writes.
+- `--demo` read-only mode and `--screenshot` for docs/CI. The live GUI was smoke-tested against the connected phone and listed both widgets plus four snapshots without modifying it.
+
+See [docs/GUI.md](docs/GUI.md) for controls, safety behavior and screenshot mode.
+
 ## Repository layout
 
 ```text
@@ -36,8 +51,10 @@ widget/description.xml             MTZ metadata
 tools/build_nikke_widget.py        WebM -> RGBA WebP -> nested MTZ pipeline
 tools/validate_nikke_widget.py     Offline ZIP, alpha and continuity checks
 tools/maml_widget_injector.py      Root ADB HyperOS launcher injector
+tools/maml_studio.py               HyperMAML Studio desktop GUI
 docs/ARCHITECTURE.md               Asset pipeline, MAML logic, memory model
 docs/INJECTOR.md                   Database schema, swap procedure, rollback
+docs/GUI.md                        GUI usage, demo mode and smoke-test notes
 docs/RESEARCH.md                   Device audit and community research
 ROADMAP.md                         Planned widget and injector improvements
 CHANGELOG.md                       Release history
@@ -52,6 +69,12 @@ Requirements: Python 3.10+, `adb` in `PATH`, a rooted HyperOS 4 device, and USB 
 ```bash
 python tools/maml_widget_injector.py --serial <SERIAL> list
 python tools/maml_widget_injector.py --serial <SERIAL> inject dist/NikkeLive.mtz
+```
+
+Or do the same interactively:
+
+```bash
+python -X utf8 tools/maml_studio.py --serial <SERIAL>
 ```
 
 The tool snapshots the launcher database, selects a free rectangular slot, writes the cached package layout, inserts one `favorites` row with `itemType=19`, and restarts HOME. The returned output includes a `product_id` and a backup ID. For the current build:

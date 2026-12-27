@@ -54,7 +54,7 @@ uri = /data/user_de/0/com.miui.home/files/maml/res/0/<uuid>/<version>/<uuid>/wid
 
 The injector writes the same shape. `appWidgetId` is an internal positive integer chosen above existing values; it is not registered through Android's AppWidgetService. `originWidgetId` is set to the same fresh ID. The intent URI mirrors the observed field order while pointing `mamlUri` at the staged local zip.
 
-The observed database had `screens = 1,2,3`, 4 columns x 6 rows. The first injectable build was placed at screen 3, `(x=0,y=1)`, spanning 4x4; the same slot is reused for v2 after the v1 row was removed.
+The observed database had `screens = 1,2,3`, 4 columns x 6 rows. The injector chose screen 3, `(x=0,y=1)`, spanning 4x4 for the first build; the same slot was reused for v2 after the v1 row was removed. A later live read showed the launcher had normalized the active v2 row to `(x=0,y=0)`, so always treat the database as the source of truth rather than assuming the original target slot stays fixed.
 
 ## Commands
 
@@ -68,6 +68,12 @@ python tools/maml_widget_injector.py --serial <SERIAL> restore <backup_id>
 ```
 
 Snapshots are stored under `tools/maml_injector_backups/<timestamp>/` and are git-ignored because they contain the user's personal home-screen layout.
+
+`list --json` returns the same rows in machine-readable form and is used by the GUI.
+
+## GUI front end
+
+`tools/maml_studio.py` wraps the same commands in a desktop interface. It does not duplicate database logic; the GUI streams the CLI output, updates tables from `list --json`, reads restore-point metadata locally, and handles confirmations plus busy-state locking. See [GUI.md](GUI.md).
 
 ## Rollback
 

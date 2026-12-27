@@ -304,9 +304,10 @@ def swap_database(db_source: str, db_remote: str) -> None:
     )
 
 
-def list_rows() -> None:
+def list_rows(as_json: bool = False) -> None:
     db_remote = find_launcher_db()
-    print("Root:", IS_ROOT, "| DB:", db_remote)
+    if not as_json:
+        print("Root:", IS_ROOT, "| DB:", db_remote)
     db_local = TEMP_ROOT / "list" / "launcher.db"
     shutil.rmtree(db_local.parent, ignore_errors=True)
     db_local.parent.mkdir(parents=True, exist_ok=True)
@@ -316,9 +317,24 @@ def list_rows() -> None:
         adb_run(["pull", db_remote + suffix, str(dst)], check=False)
     con = sqlite3.connect(db_local)
     cur = con.cursor()
-    for r in cur.execute("SELECT _id,product_id,title,screen,cellX,cellY,spanX,spanY,appWidgetId,originWidgetId,uri FROM favorites WHERE itemType=19 ORDER BY _id"):
-        print(r)
+    rows = [
+        {
+            "id": r[0], "product_id": r[1], "title": r[2], "screen": r[3],
+            "cellX": r[4], "cellY": r[5], "spanX": r[6], "spanY": r[7],
+            "appWidgetId": r[8], "originWidgetId": r[9], "uri": r[10],
+        }
+        for r in cur.execute(
+            "SELECT _id,product_id,title,screen,cellX,cellY,spanX,spanY,"
+            "appWidgetId,originWidgetId,uri FROM favorites WHERE itemType=19 ORDER BY _id"
+        )
+    ]
     con.close()
+    if as_json:
+        print(json.dumps({"db": db_remote, "widgets": rows}, ensure_ascii=False))
+    else:
+        for r in rows:
+            print((r["id"], r["product_id"], r["title"], r["screen"], r["cellX"], r["cellY"],
+                   r["spanX"], r["spanY"], r["appWidgetId"], r["originWidgetId"], r["uri"]))
 
 
 def inject(mtz: Path) -> None:
@@ -443,7 +459,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--serial")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("list")
+    p_list = sub.add_parser("list")
+    p_list.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     p_inj = sub.add_parser("inject")
     p_inj.add_argument("mtz", type=Path)
     p_rm = sub.add_parser("remove")
@@ -459,7 +476,7 @@ def main() -> None:
     BACKUP_ROOT.mkdir(parents=True, exist_ok=True)
     TEMP_ROOT.mkdir(parents=True, exist_ok=True)
     if args.cmd == "list":
-        list_rows()
+        list_rows(args.json)
     elif args.cmd == "inject":
         inject(args.mtz.resolve())
     elif args.cmd == "remove":
