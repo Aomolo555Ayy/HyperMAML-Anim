@@ -1,94 +1,87 @@
-# Root ADB MAML widget injector
+# MTZ Injector Guide
 
-`tools/maml_widget_injector.py` places a self-contained MAML MTZ directly into the HyperOS launcher's native MAML widget storage. It was built because direct MTZ import through Theme Manager does not register third-party MAML widgets with the home-screen picker, while the usual community route depends on replacing `com.miui.personalassistant` with a version-specific designer build.
+`tools/maml_widget_injector.py` registers a self-contained MAML `.mtz` as a native home-screen widget on HyperOS 4. The GUI uses the same implementation.
 
-## Verified environment
+## Requirements
 
-- Device: Xiaomi 12S (`2206123SC` / `mayfly`)
-- OS properties: `ro.mi.os.version.name=OS4.0`, Android 17 / SDK 37, incremental `OS4.0.100.1.XEOCNXM`
-- Launcher: `com.miui.home` `RELEASE-8.01.03.1032-261123-12102056-R`
-- Launcher process maps `librust_maml_sdk.so` from `/system_ext/lib64/`; the desktop is a Flutter/Dart + Rust MAML implementation.
-- Launcher database: `/data/user_de/0/com.miui.home/databases/launcher4x6.db`
-- Root: KernelSU 4.2.0-rc3, ADB shell `uid=0`
+- Rooted HyperOS 4 phone (KernelSU, Magisk or equivalent) with root granted to ADB shell.
+- USB debugging enabled and the computer authorized.
+- Windows release includes ADB. Source mode needs `adb` in `PATH`.
 
-This is a version-specific research implementation. Other HyperOS builds may rename the database, change `favorites` columns, allocate different internal IDs, or validate the item through an additional cache.
+## Target storage
 
-## How it works
-
-1. Parse the outer MTZ and find `widget_<cols>x<rows>`.
-2. Derive a stable UUIDv5 `product_id` from the MTZ SHA-256, so rebuilding with different bytes creates a separate entry.
-3. Stage the launcher's runtime cache layout:
+Tested launcher layout on Xiaomi 12S / OS4.0 / Android 17:
 
 ```text
-/data/user_de/0/com.miui.home/files/maml/res/0/<uuid>/
-└── <version>/
+/data/user_de/0/com.miui.home/databases/launcher4x6.db
+/data/user_de/0/com.miui.home/files/maml/res/0/
+└── <uuid>/<version>/
     ├── <uuid>.zip
     └── <uuid>/
         ├── description.xml
         ├── meta.json
         ├── preview/
-        └── widget_4x4
+        └── widget_4x4   (or widget_2x2)
 ```
 
-4. Snapshot the live launcher database and WAL in a single root shell right after `am force-stop com.miui.home`.
-5. Modify a local copy of the snapshot with SQLite: checkpoint WAL, switch to rollback journal, calculate a free rectangular slot on a home-screen page, insert one `favorites` row, verify `PRAGMA integrity_check`.
-6. Push the resource tree and modified database. In one short root shell, stop HOME again, copy the new database over the live one, delete old WAL/SHM, restore UID ownership and SELinux context.
-7. Start `com.miui.home`, wait, verify the process, then read the database back.
+The database row uses the native MAML shape: `itemType=19`, `container=-100`, `itemFlags=160`, `appWidgetProvider=NULL`, `product_id=<uuid>`, `uri=<extracted widget path>` and MAML-specific intent extras. `appWidgetId` is a launcher-internal positive ID and is not bound through Android AppWidgetService.
 
-Stopping HOME without a quick database swap is racy on this build because the system relaunches it almost immediately. The tool does not wait in a long host-side loop; all time-critical operations are grouped inside one device-side shell command.
-
-## Database row template
-
-The device already contained a native MAML AppWidget row (Xiaomi Gallery "Selected photos") with:
-
-```text
-itemType = 19
-container = -100
-itemFlags = 160
-appWidgetProvider = NULL
-widgetConfigSpanX = -1
-widgetConfigSpanY = -1
-intent = intent:#Intent;i.mamlVer=...;i.mamlConfigSpanX=...;S.pickerID=...;...
-uri = /data/user_de/0/com.miui.home/files/maml/res/0/<uuid>/<version>/<uuid>/widget_2x2
-```
-
-The injector writes the same shape. `appWidgetId` is an internal positive integer chosen above existing values; it is not registered through Android's AppWidgetService. `originWidgetId` is set to the same fresh ID. The intent URI mirrors the observed field order while pointing `mamlUri` at the staged local zip.
-
-The observed database had `screens = 1,2,3`, 4 columns x 6 rows. The injector chose screen 3, `(x=0,y=1)`, spanning 4x4 for the first build; the same slot was reused for v2 after the v1 row was removed. A later live read showed the launcher had normalized the active v2 row to `(x=0,y=0)`, so always treat the database as the source of truth rather than assuming the original target slot stays fixed.
-
-## Commands
-
-Requires Python 3.10+ and `adb` in PATH, with a rooted device connection.
+## Install
 
 ```bash
-python tools/maml_widget_injector.py --serial <SERIAL> list
-python tools/maml_widget_injector.py --serial <SERIAL> inject dist/NikkeLive.mtz
-python tools/maml_widget_injector.py --serial <SERIAL> remove <product_id>
-python tools/maml_widget_injector.py --serial <SERIAL> restore <backup_id>
+python tools/maml_widget_injector.py --serial <SERIAL> inject path/to/widget.mtz
 ```
 
-Snapshots are stored under `tools/maml_injector_backups/<timestamp>/` and are git-ignored because they contain the user's personal home-screen layout.
+Procedure:
 
-`list --json` returns the same rows in machine-readable form and is used by the GUI.
+1. Parse the outer MTZ and its `description.xml`; derive a stable UUIDv5 product ID from the package hash.
+2. Build the launcher cache tree locally (`<version>` from description version, generated `meta.json`).
+3. Snapshot the live launcher database and WAL after stopping `com.miui.home`.
+4. Choose a free rectangular slot on the last desktop page, or create a new page when needed.
+5. Insert one MAML row while preserving SQLite integrity (`PRAGMA integrity_check`).
+6. Push resources and the replacement database, restore `com.miui.home` UID ownership and SELinux context, clear stale WAL/SHM, restart HOME.
+7. Confirm the HOME process is alive.
 
-## GUI front end
-
-`tools/maml_studio.py` wraps the same commands in a desktop interface. It does not duplicate database logic; the GUI streams the CLI output, updates tables from `list --json`, reads restore-point metadata locally, and handles confirmations plus busy-state locking. See [GUI.md](GUI.md).
-
-## Rollback
-
-Every successful snapshot can be restored:
+## Reinstall / repair
 
 ```bash
-python tools/maml_widget_injector.py --serial <SERIAL> restore 20261227_213719
+python tools/maml_widget_injector.py --serial <SERIAL> inject --replace path/to/widget.mtz
 ```
 
-`restore` checkpoints the backup into one clean database, pushes it, restores ownership/SELinux context, removes the injected `<uuid>` resource directory recorded in `backup.json`, and restarts HOME.
+For an already installed product ID, the existing row is updated in place: desktop page, column, row, internal widget IDs and saved configuration are preserved. The cached resource directory is rewritten. Studio automatically uses this mode when the loaded package is already installed and labels the action **Reinstall Widget**.
 
-## Known risks
+## Remove
 
-- Direct edits to a live launcher database are inherently riskier than an API call. Keep the generated backups and avoid clearing launcher data manually.
-- Removing a widget while the launcher is actively writing could race; use the `remove` command, not raw SQL.
-- Upgrading `.mtz` bytes creates a new `product_id`; remove the old version before injecting the new one to avoid two entries.
-- The tool does not bypass paid-widget licensing and should not be presented as a generic piracy utility.
-- HyperOS OTA may change the schema; treat this as a reference implementation to adapt, not a permanent ABI.
+```bash
+python tools/maml_widget_injector.py --serial <SERIAL> remove <PRODUCT_UUID>
+```
+
+Snapshots first, removes the favorites row(s), config file and cached resource directory, then restarts HOME.
+
+## Restore
+
+```bash
+python tools/maml_widget_injector.py --serial <SERIAL> restore <BACKUP_ID>
+```
+
+Checkpoints the snapshot database, replaces the live DB, restores ownership/context, removes the injected resource only when the snapshot was made before a fresh install, and restarts HOME. Layout changes made after the snapshot are rolled back.
+
+## Backups
+
+Snapshots live in `tools/maml_injector_backups/<timestamp>/` in source mode, or `maml_injector_backups/` beside the portable EXE. Each contains `backup.json` plus the database/WAL/SHM copy. These folders contain personal desktop layout data and are excluded from version control.
+
+## Automation
+
+```bash
+python tools/maml_widget_injector.py --serial <SERIAL> list --json
+```
+
+Returns `{ "db": "...", "widgets": [{id, product_id, title, screen, cellX, cellY, spanX, spanY, appWidgetId, originWidgetId, uri}] }`.
+
+## Compatibility and safety
+
+- Implemented for the HyperOS 4 launcher SQLite schema. Other HyperOS releases, tablets or launcher layouts may differ; inspect `favorites` columns before adapting.
+- HOME relaunches quickly after force-stop; the injector performs stop + swap inside one root shell command.
+- Always keep snapshots until the widget is confirmed working.
+- Root ADB access is required. No system APK is modified.
+- The tool does not bypass paid-widget or theme licensing.

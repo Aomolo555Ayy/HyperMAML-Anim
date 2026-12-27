@@ -1,69 +1,52 @@
-# Architecture and asset pipeline
+# Architecture
 
-## Deliverable format
+## MAML package
 
-The shipping package is a standard MAML widget MTZ:
+A widget MTZ is a ZIP containing metadata, previews and a nested widget ZIP:
 
 ```text
-NikkeLive.mtz (ZIP)
-├── description.xml
-├── preview/
-│   ├── widget_4x4.png
-│   └── widget_4x4_dark.png
-└── widget_4x4 (nested ZIP)
+MyWidget.mtz
+├── description.xml                 resourceType=widgets, typeTag=theme_clock, title/version
+├── preview/widget_4x4.png          opaque presentation preview
+├── preview/widget_4x4_dark.png
+└── widget_4x4 or widget_2x2        nested ZIP
     ├── manifest.xml
     └── assets/
-        ├── normal/pic_0.webp … pic_81.webp
-        └── action/pic_0.webp … pic_81.webp
+        ├── normal/pic_0.webp … pic_N.webp
+        └── action/pic_0.webp … pic_M.webp
 ```
 
-The outer metadata declares `resourceType=widgets`, `uiVersion=12`, `osVersion=4`, `typeTag=theme_clock`, and a single 4x4 widget payload. The preview background is opaque for presentation only; the widget itself draws no background.
+## WebM builder pipeline
 
-## Transparent WebM to MAML sequence
+`tools/webm_builder.py` is the generic creator used by Studio.
 
-MAML widgets do not have a reliable general-purpose transparent WebM playback path. The project therefore converts VP8 alpha video into integer-indexed RGBA WebP sequences and drives them through the official `srcid` mechanism used by preinstalled HyperOS widgets.
+1. `ffprobe` reads width, height, native cadence, frame count and alpha tag.
+2. `ffmpeg -c:v libvpx -fps_mode passthrough` decodes VP8 alpha to RGBA without timestamp-driven duplicate frames.
+3. Target timeline rate = `min(requested_fps, native_fps)`. Frames are chosen at evenly spaced source positions; the requested root `frameRate` drives display ticks. A 30 fps normal/60 fps source pair therefore stores 82 + 82 frames at a 30 fps target, or 82 + 163 at a 60 fps target.
+4. Every frame is cleaned (`alpha <= 4` -> 0, transparent RGB zeroed), converted to premultiplied `RGBa`, aspect-fitted onto a transparent square canvas, and Lanczos-resized to the selected resolution.
+5. Normal tail blends its last `min(8, n/4)` frames toward frame 0. Action opening blends from rest; action ending blends to rest. Rest frame = normal[0].
+6. RGBA WebP frames are encoded with alpha quality 100, packed into the nested MAML ZIP, then wrapped into the final MTZ.
 
-Build stages:
+Resolution presets: 4x4 Auto = 512 px, 2x2 Auto = 320 px; manual 320/384/448/512/600/768. Target FPS choices: 24/30/60. Quality presets: 76/84/90/94.
 
-1. Decode both VP8+alpha inputs with FFmpeg `libvpx`, `-fps_mode passthrough` and raw RGBA output, yielding 82 normal frames and 163 action frames at 1233x1233.
-2. Clean the codec's first-frame alpha floor (`alpha <= 4 → 0`) and zero RGB under transparent pixels.
-3. Downsample in premultiplied `RGBa` with Lanczos to the target size.
-4. For normal, blend the final eight frames toward resting frame 0 so the last frame is identical to frame 0. This removes the loop wrap discontinuity.
-5. For action, keep even source frames (163 → 82, ~59.94 → 30 fps). Blend the first six frames from rest into action and the final ten frames from action back to rest. Both ends become the exact rest frame.
-6. Encode straight RGBA WebP with alpha quality 100 and pack the nested MTZ.
-
-The current build uses 512x512 and WebP quality 84. The initial build used 600x600 / quality 88 and is kept in `dist/archive/`.
-
-## MAML runtime logic
+## Runtime logic
 
 ```text
-root frameRate=30
-  mode = 0
-  normalFrame: VariableAnimation(loop=true, initPause=true), 0 → 81 over 2733.33 ms
-  actionFrame: VariableAnimation(loop=false, initPause=true), 0 → 81 over 2733.33 ms
-  Image normal: asset normal/pic.webp, srcid=int(#normalFrame), visible when mode==0
-  Image action: asset action/pic.webp, srcid=int(#actionFrame), visible when mode==1
-  Button tap area: Trigger action=up → onTap
+root frameRate = target FPS
+mode = 0
+normalFrame: VariableAnimation(loop=true, initPause=true), values 0..N-1 over normal duration
+actionFrame: VariableAnimation(loop=false, initPause=true), values 0..M-1 over action duration
+Image normal (mode==0): srcExp assets/normal/pic.webp, srcid int(#normalFrame)
+Image action (mode==1): srcExp assets/action/pic.webp, srcid int(#actionFrame)
+full-size transparent Button: Trigger up -> onTap
 ```
 
-Event flow:
-
-- `init` / `resume` → `startIdle()` → `mode=0`, restart normalFrame.
-- Tap while `mode==0` → `mode=1`, play actionFrame from frame 0.
-- `actionFrame` `Trigger action="end"` → `finishAction()` → `mode=0`, restart normalFrame at frame 0.
-- Taps while `mode==1` are ignored by the `IfCommand`.
-
-The root `frameRate=30` is intentional for continuous idle playback. `FramerateController` remains the right tool for wake-up bursts or mixed normal/action frame rates, but the v1 experiment showed that wrapping an already continuous animation in a looping controller adds avoidable scheduling overhead.
+- `init` / `resume` -> `startIdle`: mode 0, play normalFrame.
+- Tap in mode 0 -> mode 1, play actionFrame from start. Further taps during action are ignored.
+- `VariableAnimation` end while mode 1 -> `finishAction`: mode 0, restart normal at frame 0.
+- `srcid` resolves numbered files `pic_<index>.webp` beside the base `pic.webp` path, matching the naming used by preinstalled HyperOS weather widgets.
+- The preview background is not part of the runtime widget. The widget draws no backplate.
 
 ## Memory model
 
-| Build | Frames | Frame size | Theoretical RGBA bitmap total | MTZ size |
-|---|---:|---:|---:|---:|
-| v1 (archived) | 164 | 600x600 | ~225 MiB | 20,301,539 bytes |
-| v2 (current) | 164 | 512x512 | ~164 MiB | 15,196,704 bytes |
-
-The bitmap numbers are `frames × width × height × 4`, excluding engine objects, GPU textures, codec/cache overhead and the rest of the launcher. They are a design budget, not a promise of process PSS. A single immediate `dumpsys meminfo` reading after v2 injection showed about 148 MB total PSS for the whole launcher, but this was not a sustained playback measurement.
-
-## Frame pacing trade-off
-
-v2 uses 30 fps for both states. That matches the normal clip's native cadence and halves action's native 59.94 fps. If action alone feels less fluid than the source, the next profile should keep normal at 30 fps but drive a 60 fps action pass from a non-looping `FramerateController` that is started on tap. That will raise frame count / memory and should be measured, not assumed better.
+Decoded RGBA bitmap budget is approximately `frames × width × height × 4`. The shipped 512 px demo has 164 frames, about 164 MiB of raw frame data before engine/GPU/launcher overhead. Higher resolution and 60 fps action increase the count and pixel budget proportionally.

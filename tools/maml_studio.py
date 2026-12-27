@@ -8,6 +8,7 @@ available in PATH.  Root is required on the connected device.
 from __future__ import annotations
 
 import argparse
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from datetime import datetime
 import io
@@ -18,6 +19,7 @@ import queue
 import sys
 import threading
 import time
+import tempfile
 import traceback
 from typing import Callable
 import zipfile
@@ -27,14 +29,27 @@ from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageDraw, ImageGrab, ImageTk
 
-TOOLS = Path(__file__).resolve().parent
-ROOT = TOOLS.parent
+FROZEN = bool(getattr(sys, "frozen", False))
+if FROZEN:
+    TOOLS = Path(getattr(sys, "_MEIPASS"))
+    ROOT = TOOLS
+    BACKUPS = Path(sys.executable).resolve().parent / "maml_injector_backups"
+    DEFAULT_ADB = str(TOOLS / "platform-tools" / ("adb.exe" if os.name == "nt" else "adb"))
+else:
+    TOOLS = Path(__file__).resolve().parent
+    ROOT = TOOLS.parent
+    BACKUPS = TOOLS / "maml_injector_backups"
+    DEFAULT_ADB = "adb"
+if str(TOOLS) not in sys.path:
+    sys.path.insert(0, str(TOOLS))
+import maml_widget_injector as core
+import webm_builder as builder_core
 INJECTOR = TOOLS / "maml_widget_injector.py"
-BACKUPS = TOOLS / "maml_injector_backups"
 LOCAL_MTZ = ROOT / "dist" / "NikkeLive.mtz"
+WRITE_DIR = (Path(sys.executable).resolve().parent / "output") if FROZEN else (ROOT / "dist")
 
 APP_NAME = "HyperMAML Studio"
-APP_VERSION = "0.2.0"
+APP_VERSION = "1.0.0"
 
 # Palette
 BG = "#09111F"
@@ -110,6 +125,13 @@ class Backend:
         self.python = sys.executable
         self.env = dict(os.environ)
         self.env["PYTHONUTF8"] = "1"
+        self.inprocess = FROZEN
+        if self.inprocess:
+            core.ADB = adb
+            core.BACKUP_ROOT = BACKUPS
+            core.TEMP_ROOT = Path(tempfile.gettempdir()) / "maml_injector"
+            core.BACKUP_ROOT.mkdir(parents=True, exist_ok=True)
+            core.TEMP_ROOT.mkdir(parents=True, exist_ok=True)
 
     def _flags(self):
         import subprocess
@@ -149,6 +171,15 @@ class Backend:
         )
 
     def list_widgets(self, serial: str) -> dict:
+        if self.inprocess:
+            core.SERIAL, core.IS_ROOT = serial, True
+            out = io.StringIO()
+            try:
+                with redirect_stdout(out):
+                    core.list_rows(True)
+                return json.loads(out.getvalue().strip().splitlines()[-1])
+            except Exception as exc:
+                raise RuntimeError(str(exc)) from exc
         rc, out, err = run_capture(
             [self.python, "-X", "utf8", str(INJECTOR), "--serial", serial, "list", "--json"], timeout=40
         )
@@ -187,6 +218,45 @@ class Backend:
         return result
 
     def stream(self, serial: str, args: list[str], on_line: Callable[[str], None]) -> int:
+        if self.inprocess:
+            class LineWriter(io.TextIOBase):
+                def __init__(self):
+                    self.buf = ""
+
+                def write(self, text):
+                    self.buf += text
+                    while "\n" in self.buf:
+                        line, self.buf = self.buf.split("\n", 1)
+                        if line.strip():
+                            on_line(line.rstrip())
+                    return len(text)
+
+                def flush(self):
+                    if self.buf.strip():
+                        on_line(self.buf.rstrip())
+                    self.buf = ""
+
+                def isatty(self):
+                    return False
+
+            writer = LineWriter()
+            old_stdout, old_stderr, old_argv = sys.stdout, sys.stderr, sys.argv[:]
+            core.SERIAL, core.IS_ROOT = serial, True
+            try:
+                sys.argv = [old_argv[0]] + args
+                with redirect_stdout(writer), redirect_stderr(writer):
+                    try:
+                        core.main()
+                        rc = 0
+                    except SystemExit as exc:
+                        rc = int(exc.code) if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+                    except Exception as exc:
+                        on_line(f"ERROR: {exc}")
+                        rc = 1
+                writer.flush()
+                return rc
+            finally:
+                sys.stdout, sys.stderr, sys.argv = old_stdout, old_stderr, old_argv
         import subprocess
         cmd = [self.python, "-X", "utf8", str(INJECTOR), "--serial", serial] + args
         p = subprocess.Popen(
@@ -320,6 +390,8 @@ class HyperMAMLStudio(tk.Tk):
         self.current_frames = 0
         self.preview_ref = None
         self.icon_ref = None
+        self.builder_win: tk.Toplevel | None = None
+        self.builder_running = False
 
         self.title(f"{APP_NAME} {APP_VERSION}")
         self.geometry("1260x830")
@@ -461,6 +533,8 @@ class HyperMAMLStudio(tk.Tk):
         self.pkg_path = tk.Label(left, text="", bg=CARD, fg=SUBTLE, font=(MONO, 8), justify="left",
                                  anchor="w", wraplength=310)
         self.pkg_path.pack(fill="x", padx=20, pady=(6, 0))
+        self.create_btn = ttk.Button(left, text="+  Create MTZ from WebM", style="Secondary.TButton", command=self.open_builder)
+        self.create_btn.pack(anchor="w", padx=20, pady=(14, 0))
 
         actions = tk.Frame(left, bg=CARD)
         actions.pack(side="bottom", fill="x", padx=20, pady=20)
@@ -606,6 +680,129 @@ class HyperMAMLStudio(tk.Tk):
         self.log.delete("1.0", "end")
         self.log.configure(state="disabled")
 
+    # --------------------------------------------------------------- webm builder
+    def builder_window_alive(self) -> bool:
+        return self.builder_win is not None and bool(self.builder_win.winfo_exists())
+
+    def _builder_log(self, message: str):
+        if not self.builder_window_alive():
+            return
+        self.builder_text.configure(state="normal")
+        self.builder_text.insert("end", message + "\n")
+        self.builder_text.see("end")
+        self.builder_text.configure(state="disabled")
+
+    def open_builder(self):
+        if self.builder_window_alive():
+            self.builder_win.lift(); self.builder_win.focus_force(); return
+        win = tk.Toplevel(self); self.builder_win = win
+        win.title("Create MAML Widget from WebM")
+        win.configure(bg=BG); win.geometry("680x690"); win.minsize(660, 670)
+        win.transient(self); win.grab_set()
+        win.protocol("WM_DELETE_WINDOW", self._close_builder)
+        tk.Label(win, text="CREATE WIDGET FROM WEBM", bg=BG, fg=ACCENT, font=(FONT, 14, "bold")).pack(anchor="w", padx=24, pady=(20, 2))
+        tk.Label(win, text="Transparent VP8 WebM + alpha  ->  alpha WebP sequence  ->  native MAML MTZ", bg=BG, fg=MUTED, font=(FONT, 9)).pack(anchor="w", padx=24, pady=(0, 12))
+        form = self._card(win); form.pack(fill="x", padx=20)
+        form.grid_columnconfigure(1, weight=1)
+        self.b_normal = tk.StringVar(); self.b_action = tk.StringVar()
+        self.b_title = tk.StringVar(value="My Animated Widget")
+        self.b_span = tk.StringVar(value="4x4")
+        self.b_res = tk.StringVar(value="Auto")
+        self.b_fps = tk.StringVar(value="30")
+        self.b_quality = tk.StringVar(value="84 (Balanced)")
+        self.b_output = tk.StringVar(value=str(WRITE_DIR / "MyAnimatedWidget.mtz"))
+        def row(r, label, var, browse=None, values=None, width=None):
+            tk.Label(form, text=label, bg=CARD, fg=MUTED, font=(FONT, 9, "bold")).grid(row=r, column=0, sticky="w", padx=(18, 10), pady=8)
+            if values:
+                w = ttk.Combobox(form, textvariable=var, values=values, state="readonly", width=width or 24)
+                w.grid(row=r, column=1, sticky="ew", padx=(0, 14), pady=8)
+            else:
+                w = tk.Entry(form, textvariable=var, bg=INPUT, fg=TEXT, insertbackground=TEXT, relief="flat", highlightthickness=1, highlightbackground=BORDER, highlightcolor=ACCENT_DARK, font=(FONT, 9))
+                w.grid(row=r, column=1, sticky="ew", padx=(0, 8), pady=8, ipady=6)
+            if browse:
+                ttk.Button(form, text="Browse", style="Secondary.TButton", command=browse).grid(row=r, column=2, sticky="e", padx=(0, 14), pady=8)
+            return w
+        row(0, "Normal animation", self.b_normal, lambda: self._browse_clip(self.b_normal, False))
+        row(1, "Action animation", self.b_action, lambda: self._browse_clip(self.b_action, True))
+        row(2, "Widget title", self.b_title)
+        wspan = row(3, "Desktop widget size", self.b_span, values=["4x4", "2x2"], width=14)
+        wres = row(4, "Frame resolution", self.b_res, values=["Auto", "320", "384", "448", "512", "600", "768"], width=14)
+        row(5, "Target frame rate", self.b_fps, values=["24", "30", "60"], width=14)
+        row(6, "WebP quality", self.b_quality, values=["76 (Compact)", "84 (Balanced)", "90 (High)", "94 (Maximum)"], width=20)
+        row(7, "Output MTZ", self.b_output, lambda: self._browse_output())
+        def span_changed(_e=None):
+            if self.b_span.get() == "4x4": self.b_output.set(str(WRITE_DIR / "MyAnimatedWidget.mtz"))
+            else: self.b_output.set(str(WRITE_DIR / "MyAnimatedWidget-2x2.mtz"))
+            if self.b_res.get() == "Auto":
+                self.builder_hint.configure(text=self._builder_summary())
+        wspan.bind("<<ComboboxSelected>>", span_changed)
+        wres.bind("<<ComboboxSelected>>", lambda e: self.builder_hint.configure(text=self._builder_summary()))
+        self.builder_hint = tk.Label(win, text=self._builder_summary(), bg=BG, fg=SUBTLE, font=(FONT, 9), justify="left", wraplength=620)
+        self.builder_hint.pack(anchor="w", padx=24, pady=(10, 8))
+        tk.Label(win, text="BUILD LOG", bg=BG, fg=BLUE, font=(FONT, 8, "bold")).pack(anchor="w", padx=24)
+        wrap = tk.Frame(win, bg=CARD_2, highlightbackground=BORDER, highlightthickness=1); wrap.pack(fill="both", expand=True, padx=20, pady=(5, 12))
+        self.builder_text = tk.Text(wrap, bg=CARD_2, fg="#C7D4E6", relief="flat", bd=0, padx=10, pady=8, font=(MONO, 9), state="disabled", wrap="word")
+        self.builder_text.pack(fill="both", expand=True)
+        self.builder_text.configure(state="normal"); self.builder_text.insert("end", "Select the idle and action WebM clips, choose the widget size and frame rate, then Build.\nFFmpeg and ffprobe must be available in PATH.\n"); self.builder_text.configure(state="disabled")
+        buttons = tk.Frame(win, bg=BG); buttons.pack(fill="x", padx=20, pady=(0, 18))
+        self.builder_close = ttk.Button(buttons, text="Close", style="Secondary.TButton", command=self._close_builder); self.builder_close.pack(side="left")
+        self.builder_start = ttk.Button(buttons, text="Build MTZ", style="Accent.TButton", command=self._start_build); self.builder_start.pack(side="right")
+
+    def _builder_summary(self) -> str:
+        auto = {"4x4": "512", "2x2": "320"}.get(self.b_span.get(), "512")
+        res = self.b_res.get()
+        px = auto if res == "Auto" else res
+        return f"Output: {px} x {px} RGBA frames, {self.b_fps.get()} fps timeline. Auto resolution maps 4x4 -> 512px and 2x2 -> 320px."
+
+    def _browse_clip(self, var, action: bool):
+        path = filedialog.askopenfilename(parent=self.builder_win, title="Select action WebM" if action else "Select normal WebM", filetypes=[("Transparent WebM video", "*.webm"), ("All files", "*.*")])
+        if path:
+            var.set(path)
+            if not action and self.b_title.get() == "My Animated Widget":
+                stem = Path(path).stem.replace("_", " ").replace("-", " ").title()
+                self.b_title.set(stem + " Widget")
+
+    def _browse_output(self):
+        path = filedialog.asksaveasfilename(parent=self.builder_win, title="Save MAML widget MTZ", defaultextension=".mtz", filetypes=[("MAML widget package", "*.mtz")], initialfile=Path(self.b_output.get()).name)
+        if path:
+            self.b_output.set(path)
+
+    def _close_builder(self):
+        if self.builder_running:
+            messagebox.showinfo("Build in progress", "Wait for the current MTZ build to finish.", parent=self.builder_win)
+            return
+        if self.builder_win is not None:
+            self.builder_win.destroy(); self.builder_win = None
+
+    def _start_build(self):
+        if self.builder_running or self.busy:
+            return
+        n, a = Path(self.b_normal.get()), Path(self.b_action.get())
+        if not n.is_file() or not a.is_file():
+            messagebox.showwarning("Missing clips", "Select both a normal and an action WebM file.", parent=self.builder_win); return
+        title = self.b_title.get().strip() or "Animated Widget"
+        out = Path(self.b_output.get().strip() or (WRITE_DIR / "MyAnimatedWidget.mtz"))
+        if out.suffix.lower() != ".mtz":
+            out = out.with_suffix(".mtz")
+        auto = {"4x4": 512, "2x2": 320}.get(self.b_span.get(), 512)
+        size = auto if self.b_res.get() == "Auto" else int(self.b_res.get())
+        fps = int(self.b_fps.get())
+        quality = int(self.b_quality.get().split()[0])
+        span = self.b_span.get()
+        self.builder_running = True
+        self._set_busy(True, "Building widget from WebM...")
+        self.builder_start.configure(state="disabled"); self.builder_close.configure(state="disabled")
+        self.builder_text.configure(state="normal"); self.builder_text.delete("1.0", "end"); self.builder_text.configure(state="disabled")
+        self._log(f"Building {span} widget from {n.name} + {a.name} at {size}px / {fps} fps...", "cmd")
+        def work():
+            try:
+                res = builder_core.build(n, a, out, title, span=span, size=size, fps=fps, quality=quality, on_line=lambda s: self.queue.put(("builder_log", s)))
+                self.queue.put(("builder_done", True, res))
+            except Exception as exc:
+                self.queue.put(("builder_log", "ERROR: " + str(exc)))
+                self.queue.put(("builder_done", False, str(exc)))
+        self._worker(work)
+
     def _status(self, text: str, color: str = SUBTLE):
         self.status_text.configure(text=text)
         self.status_dot.itemconfigure("dot", fill=color)
@@ -623,10 +820,15 @@ class HyperMAMLStudio(tk.Tk):
 
     def _update_controls(self):
         idle = not self.busy
+        installed = bool(
+            self.current_info and any(w["product_id"] == self.current_info["product_id"] for w in self.widgets)
+        )
         self.browse_btn.configure(state="normal" if idle else "disabled")
         self.refresh_btn.configure(state="normal" if idle else "disabled")
         self.reload_btn.configure(state="normal" if idle else "disabled")
+        self.create_btn.configure(state="normal" if idle else "disabled")
         self.install_btn.configure(state="normal" if idle and self.current_mtz else "disabled")
+        self.install_btn.configure(text="Reinstall Widget" if installed else "Install to Desktop")
         self.remove_btn.configure(state="normal" if idle and bool(self.widget_tree.selection()) else "disabled")
         self.restore_btn.configure(state="normal" if idle and bool(self.backup_tree.selection()) else "disabled")
         self.device_combo.configure(state="readonly" if idle and self.devices else "disabled")
@@ -645,6 +847,25 @@ class HyperMAMLStudio(tk.Tk):
                 elif kind == "refreshed":
                     _, device, widgets, backups = event
                     self._apply_refresh(device, widgets, backups)
+                elif kind == "builder_log":
+                    _, line = event
+                    self._log(line, "cmd" if line.startswith("[*]") or line.startswith("[+]") else "error")
+                    self._builder_log(line)
+                elif kind == "builder_done":
+                    _, ok, payload = event
+                    self.builder_running = False
+                    self._set_busy(False)
+                    if self.builder_window_alive():
+                        self.builder_start.configure(state="normal")
+                        self.builder_close.configure(state="normal")
+                    if ok:
+                        result = payload
+                        self._status("Widget package built - ready to install", SUCCESS)
+                        self._builder_log("DONE - loading the new package into the workbench.")
+                        self.load_mtz(Path(result["output"]))
+                    else:
+                        self._status("Widget build failed", ERROR)
+                        self._builder_log("ERROR: " + str(payload))
                 elif kind == "done":
                     _, label, rc, refresh = event
                     self._set_busy(False)
@@ -849,14 +1070,25 @@ class HyperMAMLStudio(tk.Tk):
             self._log("Demo mode: install is disabled in the documentation preview.", "warn")
             return
         info = self.current_info
-        message = (
-            f"Install \"{info['title']}\" on {self.device.model if self.device else 'the connected device'}?\n\n"
-            f"Package: {self.current_mtz.name}\nSize: {info['spanX']} x {info['spanY']}\n"
-            f"Product: {info['product_id']}\n\n"
-            "The injector will snapshot the launcher database, stage the MAML payload, update one favorites row and restart HOME."
-        )
-        if self._confirm("Install MAML widget", message):
-            self._run_injector(["inject", str(self.current_mtz)], "Installing widget")
+        already = any(w["product_id"] == info["product_id"] for w in self.widgets)
+        if already:
+            message = (
+                f"\"{info['title']}\" is already installed.\n\n"
+                f"Reinstall / repair this widget in place?\nProduct: {info['product_id']}\n\n"
+                "Its desktop page, position, widget ID and saved configuration are preserved. "
+                "The MAML payload is refreshed and a database snapshot is created first."
+            )
+            if self._confirm("Reinstall MAML widget", message):
+                self._run_injector(["inject", "--replace", str(self.current_mtz)], "Reinstalling widget")
+        else:
+            message = (
+                f"Install \"{info['title']}\" on {self.device.model if self.device else 'the connected device'}?\n\n"
+                f"Package: {self.current_mtz.name}\nSize: {info['spanX']} x {info['spanY']}\n"
+                f"Product: {info['product_id']}\n\n"
+                "The injector will snapshot the launcher database, stage the MAML payload, update one favorites row and restart HOME."
+            )
+            if self._confirm("Install MAML widget", message):
+                self._run_injector(["inject", str(self.current_mtz)], "Installing widget")
 
     def remove_selected(self):
         sel = self.widget_tree.selection()
@@ -902,12 +1134,13 @@ class HyperMAMLStudio(tk.Tk):
 def main():
     ap = argparse.ArgumentParser(description="HyperMAML Studio GUI")
     ap.add_argument("--serial", help="preferred adb serial")
-    ap.add_argument("--adb", default="adb", help="adb executable (default: adb from PATH)")
+    ap.add_argument("--adb", default=None, help="adb executable (default: bundled adb, or adb from PATH in source mode)")
     ap.add_argument("--demo", action="store_true", help="read-only mock device for UI preview")
     ap.add_argument("--screenshot", type=Path, help="save a window screenshot, then exit")
     ap.add_argument("--capture-delay", type=float, default=2.5, help="seconds before screenshot")
     args = ap.parse_args()
-    backend = DemoBackend(args.adb) if args.demo else Backend(args.adb)
+    adb_path = args.adb or DEFAULT_ADB
+    backend = DemoBackend(adb_path) if args.demo else Backend(adb_path)
     app = HyperMAMLStudio(backend, serial=args.serial, demo=args.demo)
     if args.screenshot:
         def capture():

@@ -21,3 +21,15 @@ tools/maml_injector_backups/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Local packaging intermediates / archived experiments
+packaging/build*/
+packaging/release/
+packaging/runtime_tmp/
+packaging/vendor/
+packaging/wheels/
+packaging/pip_tmp/
+packaging/*.spec
+packaging/*.toc
+dist/archive/
+dist/*-preview.png

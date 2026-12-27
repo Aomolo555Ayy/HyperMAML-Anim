@@ -1,64 +1,65 @@
 # HyperMAML Studio GUI
 
-**Screenshot:** [injector-gui.png](images/injector-gui.png)
-
-HyperMAML Studio is the desktop workflow for the root-ADB MAML injector. It is built with Python's standard Tkinter toolkit and Pillow; it launches the existing CLI as a subprocess instead of keeping a second copy of the database code.
+![Studio](images/injector-gui.png)
 
 ## Launch
 
-From the repository root, with a rooted device connected and USB debugging authorized:
+Windows release: extract `HyperMAML-Studio-Portable-v1.0.0.zip` and run `HyperMAML-Studio-Portable.exe`. ADB is bundled; building from WebM requires `ffmpeg` and `ffprobe` in `PATH`.
 
-```powershell
-python -X utf8 tools/maml_studio.py
+Source mode:
+
+```bash
+python -m pip install -r requirements.txt
+python tools/maml_studio.py
+python tools/maml_studio.py --serial <SERIAL>
+python tools/maml_studio.py --demo
 ```
 
-Optional arguments:
+`--demo` uses a read-only mock phone for UI preview. `--screenshot PATH` captures the client area and exits. `--adb PATH` overrides the ADB executable.
+
+## Main window
+
+- **Device picker** — ADB serial/model, HyperOS version, Android version and root state.
+- **Widget package** — preview, title, span, package size, frame count, typeTag, version, product UUID and path.
+- **Installed on device** — all MAML widgets in `launcher<cols>x<rows>.db` with desktop page, column, row, span, widget ID and product UUID.
+- **Restore points** — snapshots in `maml_injector_backups/` beside the EXE (or in `tools/` in source mode).
+- **Activity** — live, timestamped log of device and injector actions.
+
+### Buttons
+
+| Button | Result |
+|---|---|
+| Refresh / Reload | Read-only device, database and snapshot refresh |
+| Browse MTZ | Load an existing widget package |
+| Install to Desktop | Install a new package with confirmation and automatic snapshot |
+| Reinstall Widget | Same product already installed: refresh payload in place, keeping page, slot, IDs and saved configuration |
+| Remove Selected | Delete the selected widget row, resources and config |
+| Restore Selected | Roll launcher database back to a saved snapshot |
+| + Create MTZ from WebM | Open the integrated authoring dialog |
+
+Only one write/build task runs at a time. The main window remains responsive while work runs in a worker thread.
+
+## Create MTZ from WebM
+
+![WebM builder](images/webm-builder.png)
+
+1. Browse to the **Normal animation** WebM and **Action animation** WebM. Transparent VP8 with `alpha_mode=1` is the intended input.
+2. Set the widget title.
+3. Choose **Desktop widget size**: `4x4` or `2x2`.
+4. Choose **Frame resolution**: `Auto` (4x4 -> 512 px, 2x2 -> 320 px) or a manual square value 320–768 px.
+5. Choose **Target frame rate**: 24, 30 or 60 fps.
+6. Choose **WebP quality**: Compact 76, Balanced 84, High 90, Maximum 94.
+7. Pick the output `.mtz` path and click **Build MTZ**.
+
+The progress is streamed into the build log. On success the new package is loaded into the workbench, where it can be installed immediately. Inputs are aspect-fitted onto a transparent square canvas; they do not need to be 1233x1233.
+
+## Packaged runtime
+
+The portable EXE bundles Python, Tk, Pillow, NumPy, the injector, the WebM builder and platform-tools ADB. FFmpeg remains external because of its size. In frozen mode the GUI calls the injector module in-process; diagnostics, snapshots and output go to the portable folder:
 
 ```text
---serial <SERIAL>     preselect a specific ADB device
---adb <PATH>          custom adb executable (default: adb from PATH)
---demo                read-only mock device, useful for UI development
---screenshot PATH     capture the client area and exit
+HyperMAML-Studio-Portable.exe
+_internal/                 runtime, bundled sample, adb
+maml_injector_backups/     created on first inject
+output/                    default MTZ build destination
 ```
-
-The GUI requires the same dependencies as the rest of the repo for its preview (`Pillow`); Tkinter ships with the normal python.org Windows installer. On Linux, install the distro's `python3-tk` package if Tk is missing.
-
-## Layout
-
-- **Header / device picker** — serial or model, HyperOS property, root badge in the footer. The device list refreshes on demand.
-- **Widget package** — preview artwork, title, 4x4 span, package size, frame count, typeTag, version, product UUID and relative path. `Browse MTZ` accepts any outer widget package the validator understands.
-- **Installed on device** — every `itemType=19` MAML row from the launcher database: title, desktop page / column / row, span, widget ID and product UUID. The matching live widget is selected after refresh.
-- **Restore points** — local injector snapshots under `tools/maml_injector_backups`, with creation time, kind (`Before injection`, `Before removal` or `Snapshot`) and a short reference. The full backup ID remains the tree item key used for restore.
-- **Activity** — timestamped, colorized log of device discovery and streamed injector output.
-- **Status bar** — readiness, restoring-point count and an indeterminate progress indicator while a task is running.
-
-## Actions and safety
-
-| Action | Behavior |
-|---|---|
-| Refresh / Reload | Read-only: `adb devices`, `getprop`, `list --json`, local backup metadata |
-| Browse MTZ | Parses description and nested ZIP locally; never touches the phone |
-| Install to Desktop | Confirmation dialog, then `inject <mtz>`; automatic DB snapshot and post-success refresh |
-| Remove Selected | Confirmation dialog with widget title and slot, then `remove <product_id>` |
-| Restore Selected | Warning that layout changes after the snapshot are lost, then `restore <backup_id>` |
-| Clear | Clears only the GUI activity list |
-
-Only one write task can run at a time. While busy, install/remove/restore/browse/device controls are disabled. The command continues in a worker thread; the Tk main loop only consumes queue events.
-
-## Demo and documentation capture
-
-```powershell
-python -X utf8 tools/maml_studio.py --demo --screenshot docs/images/injector-gui.png --capture-delay 2.2
-```
-
-`--demo` supplies a mock Xiaomi 12S, two English-named widgets and two restore points. Mutating actions only emit a read-only notice. On Windows, `--screenshot` uses `PrintWindow` on the Tk client handle so floating IME previews and taskbar thumbnails do not cover the capture; other platforms use Pillow `ImageGrab`.
-
-## Real-device smoke test
-
-The GUI was launched against the connected `c78e81ef` device without pressing any mutating button. It displayed:
-
-- device model `2206123SC`, codename `mayfly`, `OS4.0`, Android 17, root true;
-- two MAML widgets: the Xiaomi built-in 2x2 widget and `NIKKE 流光伙伴` at page 3, 4x4, widget ID `101470004`;
-- four restore points under `tools/maml_injector_backups`.
-
-The visual screenshot in the README uses `--demo` so all UI text is English and no private device layout is exposed.

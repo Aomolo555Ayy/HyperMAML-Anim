@@ -197,7 +197,7 @@ def find_slot(cur: sqlite3.Cursor, w: int, h: int, cols: int, rows: int) -> tupl
     return int(max_id) + 1, 0, 0, True
 
 
-def modify_db(local_db: Path, info: dict, cols: int, rows: int) -> dict:
+def modify_db(local_db: Path, info: dict, cols: int, rows: int, replace: bool = False) -> dict:
     con = sqlite3.connect(local_db)
     try:
         con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -210,18 +210,32 @@ def modify_db(local_db: Path, info: dict, cols: int, rows: int) -> dict:
         missing = required - set(cols_names)
         if missing:
             raise RuntimeError("Incompatible launcher favorites schema; missing: " + ", ".join(sorted(missing)))
-        # Reject an accidental second copy of the same payload.
-        if cur.execute("SELECT 1 FROM favorites WHERE product_id=?", (info["product_id"],)).fetchone():
-            raise RuntimeError("This MTZ (same product_id) is already injected; remove it first")
-        screen, x, y, new_screen = find_slot(cur, info["spanX"], info["spanY"], cols, rows)
-        if new_screen:
-            cur.execute("INSERT INTO screens(_id,title,screenOrder,screenType) VALUES(?,?,?,0)",
-                        (screen, None, cur.execute("SELECT COALESCE(MAX(screenOrder),-1)+1 FROM screens").fetchone()[0]))
-        new_id = cur.execute("SELECT COALESCE(MAX(_id),0)+1 FROM favorites").fetchone()[0]
-        used = {r[0] for r in cur.execute("SELECT appWidgetId FROM favorites UNION SELECT originWidgetId FROM favorites")}
-        new_widget_id = 101470004
-        while new_widget_id in used:
-            new_widget_id += 1
+        existing = cur.execute(
+            "SELECT _id,screen,cellX,cellY,appWidgetId,originWidgetId FROM favorites "
+            "WHERE itemType=19 AND product_id=?", (info["product_id"],)
+        ).fetchall()
+        if existing and not replace:
+            raise RuntimeError("This MTZ is already installed. Use --replace to reinstall it, or remove it first.")
+        replaced = bool(existing)
+        if replaced:
+            # Refresh in place: keep the user's chosen desktop page/slot and
+            # internal widget IDs, and discard any accidental duplicate rows.
+            new_id, screen, x, y, new_widget_id, origin_widget_id = existing[0]
+            for duplicate_id, *_ in existing[1:]:
+                cur.execute("DELETE FROM favorites WHERE _id=?", (duplicate_id,))
+            new_screen = False
+            existing_screen, existing_x, existing_y = int(screen), int(x), int(y)
+        else:
+            screen, x, y, new_screen = find_slot(cur, info["spanX"], info["spanY"], cols, rows)
+            if new_screen:
+                cur.execute("INSERT INTO screens(_id,title,screenOrder,screenType) VALUES(?,?,?,0)",
+                            (screen, None, cur.execute("SELECT COALESCE(MAX(screenOrder),-1)+1 FROM screens").fetchone()[0]))
+            new_id = cur.execute("SELECT COALESCE(MAX(_id),0)+1 FROM favorites").fetchone()[0]
+            used = {r[0] for r in cur.execute("SELECT appWidgetId FROM favorites UNION SELECT originWidgetId FROM favorites")}
+            new_widget_id = 101470004
+            while new_widget_id in used:
+                new_widget_id += 1
+            origin_widget_id = new_widget_id
         uid = info["product_id"]
         ver = str(info["versionCode"])
         remote_base = f"{REMOTE_RES_PARENT}/{uid}/{ver}/{uid}"
@@ -238,17 +252,25 @@ def modify_db(local_db: Path, info: dict, cols: int, rows: int) -> dict:
             "isShortcut": None, "iconType": None, "iconPackage": None, "iconResource": None, "icon": None,
             "uri": widget_uri, "displayMode": None, "launchCount": None, "sortMode": 0,
             "itemFlags": 160, "profileId": 0, "appWidgetProvider": None,
-            "originWidgetId": new_widget_id, "product_id": uid,
+            "originWidgetId": origin_widget_id, "product_id": uid,
             "widgetConfigSpanX": -1, "widgetConfigSpanY": -1,
         })
         names = list(row)
-        cur.execute(f"INSERT INTO favorites({','.join(names)}) VALUES({','.join('?' for _ in names)})", [row[n] for n in names])
+        if replaced:
+            # Preserve placement, _id and both widget IDs; refresh content and metadata.
+            update_names = [n for n in names if n not in ("_id", "screen", "cellX", "cellY", "appWidgetId", "originWidgetId")]
+            cur.execute(
+                f"UPDATE favorites SET {','.join(n + '=?' for n in update_names)} WHERE _id=?",
+                [row[n] for n in update_names] + [new_id],
+            )
+        else:
+            cur.execute(f"INSERT INTO favorites({','.join(names)}) VALUES({','.join('?' for _ in names)})", [row[n] for n in names])
         con.commit()
         ok = cur.execute("PRAGMA integrity_check").fetchone()[0]
         if ok != "ok":
             raise RuntimeError("Modified database failed integrity_check: " + str(ok))
         return {"row_id": new_id, "appWidgetId": new_widget_id, "screen": screen, "cellX": x, "cellY": y,
-                "new_screen": new_screen, "remote_res": remote_base, "remote_zip": remote_zip}
+                "new_screen": new_screen, "replaced": replaced, "remote_res": remote_base, "remote_zip": remote_zip}
     finally:
         con.close()
 
@@ -273,7 +295,7 @@ def start_home() -> None:
     sh("am start -W -a android.intent.action.MAIN -c android.intent.category.HOME -n com.miui.home/.launcher.Launcher", check=False)
 
 
-def backup_db(db_remote: str, backup_id: str, info: dict | None = None) -> Path:
+def backup_db(db_remote: str, backup_id: str, info: dict | None = None, remove_resource_on_restore: bool = True) -> Path:
     path = BACKUP_ROOT / backup_id
     path.mkdir(parents=True, exist_ok=True)
     remote_backup = f"/data/local/tmp/maml_injector_{backup_id}"
@@ -289,7 +311,7 @@ def backup_db(db_remote: str, backup_id: str, info: dict | None = None) -> Path:
     meta = {"backup_id": backup_id, "db_remote": db_remote, "remote_backup": remote_backup}
     if info:
         meta.update({"product_id": info["product_id"], "remote_res": f"{REMOTE_RES_PARENT}/{info['product_id']}",
-                     "versionCode": info["versionCode"]})
+                     "versionCode": info["versionCode"], "remove_resource_on_restore": remove_resource_on_restore})
     (path / "backup.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     return path
 
@@ -337,7 +359,7 @@ def list_rows(as_json: bool = False) -> None:
                    r["spanX"], r["spanY"], r["appWidgetId"], r["originWidgetId"], r["uri"]))
 
 
-def inject(mtz: Path) -> None:
+def inject(mtz: Path, replace: bool = False) -> None:
     info = parse_mtz(mtz)
     db_remote = find_launcher_db()
     m = re.search(r"launcher(\d+)x(\d+)\.db$", db_remote)
@@ -354,7 +376,9 @@ def inject(mtz: Path) -> None:
     print(f"[*] MTZ: {mtz.name} | {info['title']} | {info['spanX']}x{info['spanY']} | id={uid}")
     print("[*] Snapshotting launcher database and preparing payload...")
     try:
-        backup = backup_db(db_remote, backup_id, info)
+        # On a same-payload reinstall the row already exists, so a restored
+        # snapshot must keep the staged resource directory.
+        backup = backup_db(db_remote, backup_id, info, remove_resource_on_restore=not replace)
         print("[*] Backup:", backup)
         # Edit a copy; the directory under BACKUP_ROOT stays pristine for restore.
         edit_dir = work / "edit"
@@ -364,11 +388,13 @@ def inject(mtz: Path) -> None:
             if src.exists():
                 shutil.copy2(src, edit_dir / src.name)
         local_db = edit_dir / Path(db_remote).name
-        result = modify_db(local_db, info, cols, rows)
-        print("[*] New launcher entry:", result)
+        result = modify_db(local_db, info, cols, rows, replace=replace)
+        print("[*] Launcher entry:", result)
         # Resource directory contains <uuid>/<version>/<uuid>/{description,meta,widget,zip}.
         sh(f"mkdir -p {REMOTE_RES_PARENT}")
-        sh(f"rm -rf {REMOTE_RES_PARENT}/{uid}; rm -f {REMOTE_CONFIG}/config_{result['appWidgetId']}")
+        sh(f"rm -rf {REMOTE_RES_PARENT}/{uid}")
+        if not result.get("replaced"):
+            sh(f"rm -f {REMOTE_CONFIG}/config_{result['appWidgetId']}")
         push(stage_base, f"{REMOTE_RES_PARENT}/")
         remote_new_db = f"/data/local/tmp/maml_inject_new_{backup_id}.db"
         push(local_db, remote_new_db)
@@ -447,9 +473,9 @@ def restore(backup_id: str) -> None:
         remote_tmp = f"/data/local/tmp/maml_restore_{backup_id}.db"
         push(local_db, remote_tmp)
         swap_database(remote_tmp, db_remote)
-        if meta.get("product_id"):
+        if meta.get("product_id") and meta.get("remove_resource_on_restore", True):
             sh(f"rm -rf {meta['remote_res']}")
-        print("[*] Restored database from backup and removed injected resources:", backup_id)
+        print("[*] Restored launcher database from snapshot:", backup_id)
     finally:
         start_home()
 
@@ -463,6 +489,7 @@ def main() -> None:
     p_list.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     p_inj = sub.add_parser("inject")
     p_inj.add_argument("mtz", type=Path)
+    p_inj.add_argument("--replace", action="store_true", help="reinstall/repair an existing same-product widget in place")
     p_rm = sub.add_parser("remove")
     p_rm.add_argument("product_id")
     p_res = sub.add_parser("restore")
@@ -475,14 +502,18 @@ def main() -> None:
         raise SystemExit("Root ADB is required (and su is not available)")
     BACKUP_ROOT.mkdir(parents=True, exist_ok=True)
     TEMP_ROOT.mkdir(parents=True, exist_ok=True)
-    if args.cmd == "list":
-        list_rows(args.json)
-    elif args.cmd == "inject":
-        inject(args.mtz.resolve())
-    elif args.cmd == "remove":
-        remove_product(args.product_id)
-    elif args.cmd == "restore":
-        restore(args.backup_id)
+    try:
+        if args.cmd == "list":
+            list_rows(args.json)
+        elif args.cmd == "inject":
+            inject(args.mtz.resolve(), replace=args.replace)
+        elif args.cmd == "remove":
+            remove_product(args.product_id)
+        elif args.cmd == "restore":
+            restore(args.backup_id)
+    except (RuntimeError, OSError, sqlite3.Error) as exc:
+        print("ERROR:", exc, file=sys.stderr)
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
