@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<theme>
+  <version>1</version>
+  <osVersion>4</osVersion>
+  <resourceType>widgets</resourceType>
+  <uiVersion>12</uiVersion>
+  <author>HyperosWaifu</author>
+  <designer>HyperosWaifu</designer>
+  <title>NIKKE 流光伙伴</title>
+  <description>透明待机常驻循环，点按触发动作动画，再回到待机。</description>
+  <editable>false</editable>
+  <frame>1</frame>
+  <typeTag>theme_clock</typeTag>
+  <authors>
+    <author locale="zh_CN">HyperosWaifu</author>
+    <author locale="en_US">HyperosWaifu</author>
+  </authors>
+  <designers>
+    <designer locale="zh_CN">HyperosWaifu</designer>
+    <designer locale="en_US">HyperosWaifu</designer>
+  </designers>
+  <titles>
+    <title locale="zh_CN">NIKKE 流光伙伴</title>
+    <title locale="en_US">NIKKE Live Companion</title>
+  </titles>
+  <descriptions>
+    <description locale="zh_CN">透明待机常驻循环，点按触发动作动画，再回到待机。</description>
+    <description locale="en_US">Transparent idle loop with a tap-to-play action, then back to idle.</description>
+  </descriptions>
+</theme>

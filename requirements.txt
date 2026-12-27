@@ -1,0 +1,4 @@
+# Runtime for build_nikke_widget.py and validate_nikke_widget.py.
+# maml_widget_injector.py uses only the Python standard library.
+Pillow>=11.0
+numpy>=2.0

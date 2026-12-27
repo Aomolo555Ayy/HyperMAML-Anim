@@ -1,0 +1,23 @@
+# Local build and runtime state
+__pycache__/
+*.py[cod]
+.cache/
+.venv/
+
+# Device-specific launcher database snapshots.  These contain personal layout
+# data and must never be committed.
+tools/maml_injector_backups/
+*.db
+*.db-wal
+*.db-shm
+
+# Large temporary decodes / local experiments
+*.rgba
+*.tmp
+*.log
+
+# IDE / OS noise
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

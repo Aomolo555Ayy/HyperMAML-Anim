@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  NIKKE Live Companion — 4x4 transparent MAML widget for HyperOS.
+  normal: 82 frames @ 30 fps, seamless restart through a blended tail.
+  action: 82 frames @ 30 fps (decimated from the 59.94 fps source), one shot.
+  Root frameRate=30 directly drives the timeline.  The first build used a
+  looping FramerateController, which adds an unnecessary 1-second loop
+  boundary and control-point scheduling over an already continuous widget.
+  The launcher still owns off-screen pause/freeze, so init/resume restarts idle.
+-->
+<Widget version="2" screenWidth="1080" frameRate="30"
+        scaleByDensity="false" supportBackgroundBlur="false"
+        disableCutRoundCorner="true" allowScreenRotation="true"
+        useVariableUpdater="none">
+
+  <ExternalCommands>
+    <Trigger action="init">
+      <FunctionCommand target="startIdle"/>
+    </Trigger>
+    <Trigger action="resume">
+      <FunctionCommand target="startIdle"/>
+    </Trigger>
+  </ExternalCommands>
+
+  <!-- mode: 0 = normal idle, 1 = action one-shot -->
+  <Var name="mode" type="number" expression="0" const="true"/>
+  <Var name="normalLast" type="number" expression="81" const="true"/>
+  <Var name="actionLast" type="number" expression="81" const="true"/>
+
+  <!-- 82 frames / 30 fps = 2733.33 ms; loop=true gives the continuous idle. -->
+  <Var name="normalFrame" type="number" expression="0">
+    <VariableAnimation loop="true" initPause="true">
+      <Item value="0" dtime="0"/>
+      <Item value="#normalLast" dtime="2733.33"/>
+    </VariableAnimation>
+  </Var>
+
+  <!-- One shot. end fires at 2733.33 ms; finishAction restores idle frame 0. -->
+  <Var name="actionFrame" type="number" expression="0">
+    <VariableAnimation loop="false" initPause="true">
+      <Item value="0" dtime="0"/>
+      <Item value="#actionLast" dtime="2733.33"/>
+      <Triggers>
+        <Trigger action="end" condition="#mode == 1">
+          <FunctionCommand target="finishAction"/>
+        </Trigger>
+      </Triggers>
+    </VariableAnimation>
+  </Var>
+
+  <Function name="startIdle">
+    <VariableCommand name="mode" expression="0" type="number"/>
+    <AnimationCommand target="normalFrame" command="play"/>
+  </Function>
+
+  <Function name="onTap">
+    <IfCommand ifCondition="#mode == 0">
+      <Consequent>
+        <VariableCommand name="mode" expression="1" type="number"/>
+        <AnimationCommand target="actionFrame" command="play"/>
+      </Consequent>
+    </IfCommand>
+  </Function>
+
+  <Function name="finishAction">
+    <VariableCommand name="mode" expression="0" type="number"/>
+    <AnimationCommand target="normalFrame" command="play"/>
+  </Function>
+
+  <!-- No background element: transparency comes from the WebP alpha channel. -->
+  <Image name="normalImage" x="#view_width/2" y="#view_height/2"
+         w="min(#view_width,#view_height)" h="min(#view_width,#view_height)"
+         align="center" alignV="center"
+         srcExp="'assets/normal/pic.webp'" srcid="int(#normalFrame)"
+         visibility="#mode == 0"/>
+
+  <Image name="actionImage" x="#view_width/2" y="#view_height/2"
+         w="min(#view_width,#view_height)" h="min(#view_width,#view_height)"
+         align="center" alignV="center"
+         srcExp="'assets/action/pic.webp'" srcid="int(#actionFrame)"
+         visibility="#mode == 1"/>
+
+  <!-- A transparent full-widget hot zone. Repeated taps while mode=1 are ignored. -->
+  <Button name="tapArea" x="0" y="0" w="#view_width" h="#view_height"
+          interceptTouch="true" contentDescriptionExp="'点按播放动作动画'">
+    <Triggers>
+      <Trigger action="up">
+        <FunctionCommand target="onTap"/>
+      </Trigger>
+    </Triggers>
+  </Button>
+
+</Widget>
