@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.1 - 2026-12-27
+
+- Fixed the WebM builder dialog on shorter displays: action bar is pinned to the bottom and always shows **Build MTZ** / **Close**.
+- Increased builder window to 700x720 and documented the build steps in the dialog.
+
 ## v1.0.0 - 2026-12-27
 
 First public release of **HyperMAML Studio**.

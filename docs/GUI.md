@@ -4,7 +4,7 @@
 
 ## Launch
 
-Windows release: extract `HyperMAML-Studio-Portable-v1.0.0.zip` and run `HyperMAML-Studio-Portable.exe`. ADB is bundled; building from WebM requires `ffmpeg` and `ffprobe` in `PATH`.
+Windows release: extract `HyperMAML-Studio-Portable-v1.0.1.zip` and run `HyperMAML-Studio-Portable.exe`. ADB is bundled; building from WebM requires `ffmpeg` and `ffprobe` in `PATH`.
 
 Source mode:
 

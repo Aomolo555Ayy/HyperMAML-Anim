@@ -31,7 +31,7 @@ HyperMAML Studio is a Windows desktop workbench and root-ADB toolkit. Import a t
 
 ## Quick start — Windows portable
 
-1. Download `HyperMAML-Studio-Portable-v1.0.0.zip` from [Releases](https://github.com/Aomolo555Ayy/HyperMAML-Anim/releases/latest) and extract it.
+1. Download `HyperMAML-Studio-Portable-v1.0.1.zip` from [Releases](https://github.com/Aomolo555Ayy/HyperMAML-Anim/releases/latest) and extract it.
 2. Enable **USB debugging** and **root ADB** on a rooted HyperOS 4 phone, then connect USB.
 3. Run `HyperMAML-Studio-Portable.exe`. ADB is bundled.
 4. To build a new widget, install FFmpeg with `ffmpeg` and `ffprobe` in `PATH` (for example `winget install Gyan.FFmpeg` or a static FFmpeg build), then click **+ Create MTZ from WebM**.

@@ -49,7 +49,7 @@ LOCAL_MTZ = ROOT / "dist" / "NikkeLive.mtz"
 WRITE_DIR = (Path(sys.executable).resolve().parent / "output") if FROZEN else (ROOT / "dist")
 
 APP_NAME = "HyperMAML Studio"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 
 # Palette
 BG = "#09111F"
@@ -697,7 +697,7 @@ class HyperMAMLStudio(tk.Tk):
             self.builder_win.lift(); self.builder_win.focus_force(); return
         win = tk.Toplevel(self); self.builder_win = win
         win.title("Create MAML Widget from WebM")
-        win.configure(bg=BG); win.geometry("680x690"); win.minsize(660, 670)
+        win.configure(bg=BG); win.geometry("700x720"); win.minsize(680, 700)
         win.transient(self); win.grab_set()
         win.protocol("WM_DELETE_WINDOW", self._close_builder)
         tk.Label(win, text="CREATE WIDGET FROM WEBM", bg=BG, fg=ACCENT, font=(FONT, 14, "bold")).pack(anchor="w", padx=24, pady=(20, 2))
@@ -740,13 +740,19 @@ class HyperMAMLStudio(tk.Tk):
         self.builder_hint = tk.Label(win, text=self._builder_summary(), bg=BG, fg=SUBTLE, font=(FONT, 9), justify="left", wraplength=620)
         self.builder_hint.pack(anchor="w", padx=24, pady=(10, 8))
         tk.Label(win, text="BUILD LOG", bg=BG, fg=BLUE, font=(FONT, 8, "bold")).pack(anchor="w", padx=24)
+        # Pack the action bar first and reserve its space at the bottom.  If it
+        # is packed after an expanding log widget, small laptop displays can
+        # clip Build/Close below the visible client area.
+        buttons = tk.Frame(win, bg=BG)
+        buttons.pack(side="bottom", fill="x", padx=20, pady=(8, 16))
+        self.builder_close = ttk.Button(buttons, text="Close", style="Secondary.TButton", command=self._close_builder)
+        self.builder_close.pack(side="left")
+        self.builder_start = ttk.Button(buttons, text="Build MTZ", style="Accent.TButton", command=self._start_build)
+        self.builder_start.pack(side="right")
         wrap = tk.Frame(win, bg=CARD_2, highlightbackground=BORDER, highlightthickness=1); wrap.pack(fill="both", expand=True, padx=20, pady=(5, 12))
         self.builder_text = tk.Text(wrap, bg=CARD_2, fg="#C7D4E6", relief="flat", bd=0, padx=10, pady=8, font=(MONO, 9), state="disabled", wrap="word")
         self.builder_text.pack(fill="both", expand=True)
         self.builder_text.configure(state="normal"); self.builder_text.insert("end", "Select the idle and action WebM clips, choose the widget size and frame rate, then Build.\nFFmpeg and ffprobe must be available in PATH.\n"); self.builder_text.configure(state="disabled")
-        buttons = tk.Frame(win, bg=BG); buttons.pack(fill="x", padx=20, pady=(0, 18))
-        self.builder_close = ttk.Button(buttons, text="Close", style="Secondary.TButton", command=self._close_builder); self.builder_close.pack(side="left")
-        self.builder_start = ttk.Button(buttons, text="Build MTZ", style="Accent.TButton", command=self._start_build); self.builder_start.pack(side="right")
 
     def _builder_summary(self) -> str:
         auto = {"4x4": "512", "2x2": "320"}.get(self.b_span.get(), "512")
