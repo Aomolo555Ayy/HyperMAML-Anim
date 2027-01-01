@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "notes": "Build these profiles from the same long transparent action clip. Root cadence is the MTZ root frameRate; frame pixels is the square stored-frame size.",
+  "profiles": [
+    {"id": "r384_f30", "frame_px": 384, "fps": 30, "quality": 84},
+    {"id": "r448_f30", "frame_px": 448, "fps": 30, "quality": 84},
+    {"id": "r512_f30", "frame_px": 512, "fps": 30, "quality": 84},
+    {"id": "r384_f60", "frame_px": 384, "fps": 60, "quality": 84},
+    {"id": "r512_f60", "frame_px": 512, "fps": 60, "quality": 84},
+    {"id": "r320_f30", "frame_px": 320, "fps": 30, "quality": 80}
+  ]
+}
